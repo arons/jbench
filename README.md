@@ -6,13 +6,13 @@ Jbench is a simple benchmark tool written in java.
 as binaries (created with GraalVM for arch x86_64):
 
 ```
-curl -L  -o jbench  'https://github.com/arons/jbench/releases/download/v_1.1/jbench' && chmod 775 jbench
+curl -L  -o jbench  'https://github.com/arons/jbench/releases/download/v_1.3/jbench' && chmod 775 jbench
 ```
 
 as jar:
 
 ```
-curl -L  -o jbench.jar  'https://github.com/arons/jbench/releases/download/v_1.1/jbench.jar'
+curl -L  -o jbench.jar  'https://github.com/arons/jbench/releases/download/v_1.3/jbench.jar'
 ```
 Note: in case you want o use the jar, for postgres test, you need to add the postgresql jdbc jar in your classpath.
 

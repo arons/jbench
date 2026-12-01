@@ -64,8 +64,53 @@ jbench  1.1
 jbench io
 options:
  block_size=8 (kb)
- numOfBlocks=256
+ numOfBlocks=262144
+ drop_caches=false (Linux/WSL: sync and clear system caches before write/read; requires root)
 ```
+
+By default, this is a buffered sequential write/read test. The read immediately
+follows the write, so the file may already be in RAM. Buffered write timing does
+not include forcing data to storage.
+
+On Linux, including WSL with a Linux JVM or Linux binary, enable cache clearing:
+
+```sh
+sudo ./jbench io drop_caches=true
+# Or, using the jar and a Linux Java installation:
+sudo java -jar /absolute/path/to/jbench.jar io drop_caches=true
+```
+
+This runs `sync` and writes `3` to `/proc/sys/vm/drop_caches` before both the write
+and read phases. Write timing includes a final `fsync`; cache clearing and the
+system-wide `sync` are outside the measured times. Root access, a writable procfs,
+and the Linux `sync` command are required. If cache clearing fails, the test stops
+instead of reporting a cache-cleared read result. This clears caches system-wide
+in the Linux kernel and can temporarily slow other workloads. See the
+[Linux kernel documentation](https://www.kernel.org/doc/html/latest/admin-guide/sysctl/vm.html#drop-caches).
+
+The test file is created in the current directory and removed after the test.
+For WSL 2, compare the two storage paths by running from each directory:
+
+```sh
+cd ~
+sudo java -jar /absolute/path/to/jbench.jar io drop_caches=true
+cd /mnt/c/Users/YOUR_WINDOWS_USER
+sudo java -jar /absolute/path/to/jbench.jar io drop_caches=true
+```
+
+WSL 2 normally stores its Linux filesystem as ext4 inside an `ext4.vhdx` virtual
+disk on Windows. Linux handles its own files and caches; Windows backs the virtual
+disk. Accessing `/mnt/c/...` instead crosses into the Windows filesystem, with a
+different overhead profile. Microsoft recommends keeping files in the Linux
+filesystem for Linux tools: [filesystem performance](https://learn.microsoft.com/en-us/windows/wsl/filesystems)
+and [WSL virtual disks](https://learn.microsoft.com/en-us/windows/wsl/disk-space).
+
+Fast results can therefore reflect Linux RAM caching, efficient sequential I/O,
+and fast underlying storage. Dropping Linux caches does **not** clear Windows host
+or storage-device caches, so this mode measures a Linux-cache-cleared workload,
+not a guaranteed physical-disk-only workload. This test also does not measure
+small-file metadata performance or random I/O, where filesystem differences can
+be more visible.
 
 ```
 $ ./jbench io

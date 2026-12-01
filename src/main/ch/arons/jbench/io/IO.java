@@ -3,6 +3,9 @@ package ch.arons.jbench.io;
 import java.io.File;
 import java.io.IOException;
 import java.io.RandomAccessFile;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.text.DecimalFormat;
 import java.util.Random;
 
@@ -20,7 +23,8 @@ public class IO {
         System.err.println("jbench io");
         System.err.println("options:");
         System.err.println(" block_size=8 (kb)");
-        System.err.println(" numOfBlocks=256");
+        System.err.println(" numOfBlocks=262144");
+        System.err.println(" drop_caches=false (Linux/WSL: sync and clear system caches before write/read; requires root)");
     }
 
     /**
@@ -30,6 +34,7 @@ public class IO {
 
         int blockSizeKb = 8;
         long numBlocks = 256 * 1024;
+        boolean dropCaches = false;
         
         for (int i = 0; i < args.length; i++) {
             if ( "-h".equals(args[i]) || "--help".equals(args[i]) ) {
@@ -44,12 +49,23 @@ public class IO {
             if ( args[i].startsWith("numOfBlocks=") ) {
                 numBlocks = Integer.parseInt(  args[i].replace("numOfBlocks=", "") );
             }
+            if (args[i].startsWith("drop_caches=")) {
+                String value = args[i].substring("drop_caches=".length());
+                if (!"true".equals(value) && !"false".equals(value)) {
+                    throw new IllegalArgumentException("drop_caches must be true or false");
+                }
+                dropCaches = Boolean.parseBoolean(value);
+            }
             
         }
         
-        if ( (numBlocks * blockSizeKb * Config.KILOBYTE) / Config.MEGABYTE  > 2 * 1024 ) {
-            System.out.println("File cannot be bigger than 2GB");
-            System.exit(0);
+        if (blockSizeKb <= 0 || numBlocks <= 0
+                || blockSizeKb > Integer.MAX_VALUE / Config.KILOBYTE
+                || numBlocks > (2L * 1024 * Config.MEGABYTE) / (blockSizeKb * (long) Config.KILOBYTE)) {
+            throw new IllegalArgumentException("Block size and count must be positive; file cannot be bigger than 2GB");
+        }
+        if (dropCaches) {
+            checkCacheControl();
         }
         
         Print.logTime();
@@ -58,29 +74,71 @@ public class IO {
         System.out.println("Start IO test");
         System.out.println(" block_size=" + blockSizeKb + " (kb)");
         System.out.println(" numOfBlocks=" + numBlocks);
+        System.out.println(" drop_caches=" + dropCaches);
+        System.out.println(dropCaches
+                ? "Linux cache-drop mode: write timing includes fsync; cache clearing is outside timings."
+                : "Buffered mode: results can include OS caching; writes are not forced to storage.");
+        if (dropCaches) {
+            System.out.println("Only Linux caches are cleared, including on WSL; Windows host and device caches may remain warm.");
+        }
         
         System.out.println(" fileSize=" + ( (numBlocks * blockSizeKb * Config.KILOBYTE) / Config.MEGABYTE ) + " mb" );
         
         File localDir = new File("./");
-        File testFile = new File(localDir, "testdata.tmp");
 
         System.out.println("Location: " + localDir.getAbsolutePath());
         System.out.println("Total size : " + localDir.getTotalSpace() / Config.MEGABYTE + " mb");
         System.out.println("Usable : " + localDir.getUsableSpace() / Config.MEGABYTE + " mb");
         System.out.println("Free : " + localDir.getFreeSpace() / Config.MEGABYTE + " mb");
 
-        // params
-        writeTest(blockSizeKb, numBlocks, testFile);
-        readTest(blockSizeKb, numBlocks, testFile);
-        
-        testFile.delete();
+        try {
+            File testFile = Files.createTempFile(localDir.toPath(), "jbench-", ".tmp").toFile();
+            try {
+                if (dropCaches) {
+                    clearLinuxCaches();
+                }
+                writeTest(blockSizeKb, numBlocks, testFile, dropCaches);
+                if (dropCaches) {
+                    clearLinuxCaches();
+                }
+                readTest(blockSizeKb, numBlocks, testFile);
+            } finally {
+                Files.deleteIfExists(testFile.toPath());
+            }
+        } catch (IOException ex) {
+            throw new IllegalStateException("IO benchmark failed: " + ex.getMessage(), ex);
+        }
         
     }
 
 
 
-    private static void writeTest(int blockSizeKb, long numBlocks, File testFile) {
-        System.out.println("+++ writring test");
+    private static void checkCacheControl() {
+        if (!"Linux".equalsIgnoreCase(System.getProperty("os.name"))) {
+            throw new IllegalStateException("drop_caches=true requires Linux (run the Linux JVM/binary inside WSL)");
+        }
+        if (!Files.isWritable(Path.of("/proc/sys/vm/drop_caches"))) {
+            throw new IllegalStateException("Cannot write /proc/sys/vm/drop_caches. Run with sudo/root on Linux or WSL; procfs must be writable.");
+        }
+    }
+
+    private static void clearLinuxCaches() throws IOException {
+        System.out.println("Syncing writes and clearing Linux page, dentry and inode caches (system-wide)...");
+        Process sync = new ProcessBuilder("sync").inheritIO().start();
+        try {
+            if (sync.waitFor() != 0) {
+                throw new IOException("sync failed; refusing to report a cache-cleared result");
+            }
+        } catch (InterruptedException ex) {
+            sync.destroy();
+            Thread.currentThread().interrupt();
+            throw new IOException("Interrupted while syncing writes", ex);
+        }
+        Files.writeString(Path.of("/proc/sys/vm/drop_caches"), "3\n", StandardOpenOption.WRITE);
+    }
+
+    private static void writeTest(int blockSizeKb, long numBlocks, File testFile, boolean syncWrites) {
+        System.out.println("+++ writing test");
 
         //prepare data
         Random rd = new Random();
@@ -100,6 +158,9 @@ public class IO {
                 raf.seek(b * blockSize);
                 raf.write(blockArr, 0, blockSize);
                 totalBytesWritten += blockSize;
+            }
+            if (syncWrites) {
+                raf.getFD().sync();
             }
         } catch (IOException ex) {
             throw new RuntimeException(ex);
@@ -139,7 +200,7 @@ public class IO {
         double mbRead = totalBytesRead / (double) Config.MEGABYTE;
         double bwMbSec = mbRead / sec;
         System.out.println("read IO is " + bwMbSec + " MB/s");
-        System.out.println(DF.format(mbRead) + "MB written in " + DF.format(sec) + " sec");
+        System.out.println(DF.format(mbRead) + "MB read in " + DF.format(sec) + " sec");
     }
 
 }
